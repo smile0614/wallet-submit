@@ -1,32 +1,61 @@
+name: wallet
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-wallet}:${POSTGRES_PASSWORD:-wallet}@db:5432/${POSTGRES_DB:-wallet}
+
 services:
   db:
-    image: postgres:19
+    image: postgres:19-alpine
     environment:
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-wallet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wallet}
+      POSTGRES_DB: ${POSTGRES_DB:-wallet}
     volumes:
       - db-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
-  app:
-    build: .
+  # Applies migrations once per `up`, before any app replica starts.
+  migrate:
+    build:
+      context: .
+      target: migrate
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      DATABASE_URL: *database-url
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DATABASE_URL: *database-url
+      PORT: 3000
+    deploy:
+      replicas: 2
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.28-alpine
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
-      - "3000:80"
+      - "${HTTP_PORT:-3000}:80"
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   db-data:
